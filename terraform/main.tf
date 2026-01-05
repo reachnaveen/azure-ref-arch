@@ -186,8 +186,11 @@ resource "azurerm_container_app_environment" "aca_env" {
 }
 
 # 9. ACA App
-resource "azurerm_container_app" "app" {
-  name                         = "aca-app-${local.name_suffix}"
+# 9. ACA Apps
+
+# Backend App
+resource "azurerm_container_app" "backend_app" {
+  name                         = "backend-${local.name_suffix}"
   container_app_environment_id = azurerm_container_app_environment.aca_env.id
   resource_group_name          = azurerm_resource_group.rg.name
   revision_mode                = "Single"
@@ -215,8 +218,8 @@ resource "azurerm_container_app" "app" {
 
   template {
     container {
-      name   = "rag-app"
-      image  = "mcr.microsoft.com/azuredocs/containerapps-helloworld:latest" 
+      name   = "rag-backend"
+      image  = "rag-backend-python:v1" # Placeholder for actual image
       cpu    = 0.5
       memory = "1.0Gi"
       
@@ -233,15 +236,57 @@ resource "azurerm_container_app" "app" {
         value = "${azurerm_api_management.apim.gateway_url}/openai"
       }
       env {
-        name        = "APIM_SUBSCRIPTION_KEY"
-        secret_name = "apim-key"
+        name  = "AZURE_OPENAI_DEPLOYMENT_NAME"
+        value = "gpt-35-turbo"
       }
     }
   }
 
   ingress {
     external_enabled = true
-    target_port      = 80
+    target_port      = 8000 # Python FastAPI port
+    traffic_weight {
+      percentage = 100
+      latest_revision = true
+    }
+  }
+}
+
+# Frontend App
+resource "azurerm_container_app" "frontend_app" {
+  name                         = "frontend-${local.name_suffix}"
+  container_app_environment_id = azurerm_container_app_environment.aca_env.id
+  resource_group_name          = azurerm_resource_group.rg.name
+  revision_mode                = "Single"
+
+  registry {
+    server               = azurerm_container_registry.acr.login_server
+    username             = azurerm_container_registry.acr.admin_username
+    password_secret_name = "acr-password"
+  }
+
+  secret {
+    name  = "acr-password"
+    value = azurerm_container_registry.acr.admin_password
+  }
+
+  template {
+    container {
+      name   = "rag-frontend"
+      image  = "mcr.microsoft.com/azuredocs/containerapps-helloworld:latest"
+      cpu    = 0.5
+      memory = "1.0Gi"
+      
+      env {
+        name  = "VITE_API_BASE_URL" # Frontend needs to know where backend is
+        value = "https://${azurerm_container_app.backend_app.latest_revision_fqdn}" 
+      }
+    }
+  }
+
+  ingress {
+    external_enabled = true
+    target_port      = 80 # Serving static files
     traffic_weight {
       percentage = 100
       latest_revision = true
@@ -255,20 +300,20 @@ resource "azurerm_container_app" "app" {
 resource "azurerm_role_assignment" "aca_kv_user" {
   scope                = azurerm_key_vault.kv.id
   role_definition_name = "Key Vault Secrets User"
-  principal_id         = azurerm_container_app.app.identity[0].principal_id
+  principal_id         = azurerm_container_app.backend_app.identity[0].principal_id
 }
 
 # ACA -> AI Search (Search Index Data Reader)
 resource "azurerm_role_assignment" "aca_search_reader" {
   scope                = azurerm_search_service.search.id
   role_definition_name = "Search Index Data Reader" 
-  principal_id         = azurerm_container_app.app.identity[0].principal_id
+  principal_id         = azurerm_container_app.backend_app.identity[0].principal_id
 }
 
 resource "azurerm_role_assignment" "aca_search_contributor" {
   scope                = azurerm_search_service.search.id
   role_definition_name = "Search Service Contributor"
-  principal_id         = azurerm_container_app.app.identity[0].principal_id
+  principal_id         = azurerm_container_app.backend_app.identity[0].principal_id
 }
 
 # APIM -> OpenAI (Cognitive Services OpenAI User)
@@ -282,9 +327,8 @@ resource "azurerm_role_assignment" "apim_openai_user" {
 output "acr_login_server" {
   value = azurerm_container_registry.acr.login_server
 }
-output "aca_url" {
-  value = azurerm_container_app.app.latest_revision_fqdn
-}
 output "apim_url" {
   value = azurerm_api_management.apim.gateway_url
 }
+output "backend_url" { value = azurerm_container_app.backend_app.latest_revision_fqdn }
+output "frontend_url" { value = azurerm_container_app.frontend_app.latest_revision_fqdn }

@@ -1,66 +1,84 @@
-import { useState } from 'react'
-import './App.css'
+import React, { useState, useEffect } from 'react';
+import ChatLayout from './components/ChatLayout';
+import './index.css';
+
+const API_URL = 'http://localhost:8000/api/chat';
 
 function App() {
-    const [input, setInput] = useState('')
-    const [messages, setMessages] = useState([])
-    const [loading, setLoading] = useState(false)
+    // Session storage could be local, but for now in-memory on frontend as well to match backend memory
+    const [sessions, setSessions] = useState([{ id: 'default', title: 'New Conversation', messages: [] }]);
+    const [currentSessionId, setCurrentSessionId] = useState('default');
+    const [isTyping, setIsTyping] = useState(false);
 
-    const sendMessage = async () => {
-        if (!input) return;
+    const currentSession = sessions.find(s => s.id === currentSessionId) || sessions[0];
 
-        const userMsg = { role: 'user', content: input };
-        setMessages(prev => [...prev, userMsg]);
-        setLoading(true);
-        setInput('');
+    const handleSendMessage = async (text) => {
+        // Add User Message locally
+        const userMsg = { role: 'user', content: text };
+
+        setSessions(prev => prev.map(s =>
+            s.id === currentSessionId
+                ? { ...s, messages: [...s.messages, userMsg] }
+                : s
+        ));
+
+        setIsTyping(true);
 
         try {
-            const res = await fetch('/api/chat', {
+            const response = await fetch(API_URL, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ message: input })
+                body: JSON.stringify({
+                    message: text,
+                    sessionId: currentSessionId
+                })
             });
-            const data = await res.json();
 
-            const botMsg = { role: 'assistant', content: data.content || "Error: No content" };
-            setMessages(prev => [...prev, botMsg]);
+            if (!response.ok) throw new Error('Network response was not ok');
 
-            if (data.debug) {
-                console.log("Debug Info:", data.debug);
-            }
+            const data = await response.json();
 
-        } catch (err) {
-            console.error(err);
-            setMessages(prev => [...prev, { role: 'error', content: "Failed to send message" }]);
+            const botMsg = { role: 'assistant', content: data.content };
+
+            // Update Session with Bot Message
+            // Also update session ID if backend assigned a new one (though we send ours)
+            setSessions(prev => prev.map(s =>
+                s.id === currentSessionId
+                    ? { ...s, messages: [...s.messages, botMsg] }
+                    : s
+            ));
+
+        } catch (error) {
+            console.error("Chat Error:", error);
+            const errorMsg = { role: 'assistant', content: "Sorry, I encountered an error connecting to the agent." };
+            setSessions(prev => prev.map(s =>
+                s.id === currentSessionId
+                    ? { ...s, messages: [...s.messages, errorMsg] }
+                    : s
+            ));
         } finally {
-            setLoading(false);
+            setIsTyping(false);
         }
-    }
+    };
+
+    const createNewSession = () => {
+        const newId = Date.now().toString();
+        const newSession = { id: newId, title: 'New Conversation', messages: [] };
+        setSessions(prev => [newSession, ...prev]);
+        setCurrentSessionId(newId);
+    };
 
     return (
-        <div className="app-container">
-            <header>
-                <h1>Azure RAG Chat</h1>
-            </header>
-            <div className="chat-window">
-                {messages.map((m, i) => (
-                    <div key={i} className={`message ${m.role}`}>
-                        <strong>{m.role === 'user' ? 'You' : 'AI'}:</strong> {m.content}
-                    </div>
-                ))}
-                {loading && <div className="loading">Thinking...</div>}
-            </div>
-            <div className="input-area">
-                <input
-                    value={input}
-                    onChange={e => setInput(e.target.value)}
-                    onKeyDown={e => e.key === 'Enter' && sendMessage()}
-                    placeholder="Ask a question..."
-                />
-                <button onClick={sendMessage} disabled={loading}>Send</button>
-            </div>
-        </div>
-    )
+        <ChatLayout
+            messages={currentSession.messages}
+            onSendMessage={handleSendMessage}
+            sessions={sessions}
+            currentSessionId={currentSessionId}
+            onSelectSession={setCurrentSessionId}
+            onNewSession={createNewSession}
+            isTyping={isTyping}
+        />
+    );
 }
 
-export default App
+export default App;
